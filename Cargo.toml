@@ -1,0 +1,23 @@
+[package]
+name = "ghmd"
+version = "0.1.0"
+edition = "2024"
+description = "Native Rust desktop Markdown viewer & editor styled like GitHub README"
+
+[dependencies]
+eframe = "0.31"
+egui = "0.31"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html", "simd"] }
+syntect = { version = "5.2", default-features = false, features = ["default-fancy"] }
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+arboard = "3.4"
+dirs = "6.0"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
