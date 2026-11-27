@@ -422,7 +422,7 @@ fn render_window_ui(core: &Arc<Mutex<AppCore>>, win_id: u64, ctx: &egui::Context
             return;
         };
 
-        // Update OS window title
+        // Update OS window title only when changed to avoid redundant viewport repaints
         {
             let tab = win.active();
             let title = if tab.is_dirty() {
@@ -430,7 +430,10 @@ fn render_window_ui(core: &Arc<Mutex<AppCore>>, win_id: u64, ctx: &egui::Context
             } else {
                 format!("{} — GHMD", tab.title())
             };
-            ctx.send_viewport_cmd(ViewportCommand::Title(title));
+            if win.last_title != title {
+                win.last_title = title.clone();
+                ctx.send_viewport_cmd(ViewportCommand::Title(title));
+            }
         }
 
         // Poll external file modifications for auto-reload
@@ -2114,7 +2117,7 @@ fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(ctx.load_texture("ghmd_brand_logo", color_img, egui::TextureOptions::LINEAR))
 }
 
-fn configure_fonts(ctx: &egui::Context) {
+pub fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
     let try_load = |path: &str| -> Option<FontData> { fs::read(path).ok().map(FontData::from_owned) };

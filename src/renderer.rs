@@ -12,7 +12,7 @@ use pulldown_cmark::Alignment;
 
 use crate::highlighter::SyntaxHighlighter;
 use crate::markdown::{AlertKind, Block, Inline, ListItem};
-use crate::math::{measure_math, paint_math, parse_latex};
+use crate::math::{build_math_shapes, measure_math, parse_latex};
 use crate::theme::GitHubPalette;
 
 pub enum RenderAction {
@@ -499,18 +499,18 @@ fn render_inline_math_widget(
         rctx.palette.inline_code_bg,
     );
     let baseline_y = rect.top() + pad_y + metrics.ascent;
-    ui.fonts(|f| {
-        paint_math(
+    let shapes = ui.fonts(|f| {
+        build_math_shapes(
             &ast,
-            ui.painter(),
             f,
             rect.left() + pad_x,
             baseline_y,
             math_sz,
             color,
             false,
-        );
+        )
     });
+    ui.painter().extend(shapes);
 
     resp.on_hover_text(format!("LaTeX: {expr}"));
 }
@@ -577,18 +577,18 @@ fn render_math_block(ui: &mut Ui, expr: &str, rctx: &mut RenderContext<'_>) {
                     let baseline_y = rect.top() + 7.0 + metrics.ascent;
                     let color = rctx.palette.fg_default;
 
-                    ui.fonts(|f| {
-                        paint_math(
+                    let shapes = ui.fonts(|f| {
+                        build_math_shapes(
                             &ast,
-                            ui.painter(),
                             f,
                             start_x,
                             baseline_y,
                             math_sz,
                             color,
                             true,
-                        );
+                        )
                     });
+                    ui.painter().extend(shapes);
 
                     resp.on_hover_text(trimmed);
                 });
@@ -1332,4 +1332,41 @@ pub fn count_search_matches(source: &str, query: &str) -> usize {
     let lower_src = source.to_ascii_lowercase();
     let lower_q = q.to_ascii_lowercase();
     lower_src.match_indices(&lower_q).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::parse_markdown;
+    use crate::sample::WELCOME_README;
+    use crate::theme::GitHubPalette;
+
+    #[test]
+    fn renders_welcome_readme_without_hanging() {
+        let ctx = egui::Context::default();
+        crate::app::configure_fonts(&ctx);
+        let doc = parse_markdown(WELCOME_README);
+        let palette = GitHubPalette::light();
+        let mut highlighter = SyntaxHighlighter::new();
+        let mut images = ImageCache::default();
+        let mut scroll_to_anchor = None;
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut rctx = RenderContext {
+                    palette: &palette,
+                    highlighter: &mut highlighter,
+                    images: &mut images,
+                    base_dir: None,
+                    zoom: 1.0,
+                    search_query: "",
+                    scroll_to_anchor: &mut scroll_to_anchor,
+                    copied_code_id: None,
+                    actions: Vec::new(),
+                    block_counter: 0,
+                };
+                render_document(ui, &doc.blocks, &mut rctx);
+            });
+        });
+    }
 }

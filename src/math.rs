@@ -1,5 +1,5 @@
-use egui::text::Fonts;
-use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Stroke, pos2};
+use egui::text::{Fonts, LayoutJob, TextFormat};
+use egui::{Color32, FontFamily, FontId, Pos2, Rect, Shape, Stroke, StrokeKind, pos2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccentKind {
@@ -962,14 +962,24 @@ pub fn measure_math(node: &MathNode, fonts: &Fonts, font_size: f32, display: boo
             descent: 0.0,
         },
         MathNode::Text {
-            text, bold, mono, ..
+            text,
+            italic,
+            bold,
+            mono,
         } => {
             let family = pick_family(*bold, *mono);
-            let galley = fonts.layout_no_wrap(
-                text.clone(),
-                FontId::new(font_size, family),
-                Color32::WHITE,
+            let mut job = LayoutJob::default();
+            job.append(
+                text,
+                0.0,
+                TextFormat {
+                    font_id: FontId::new(font_size, family),
+                    color: Color32::WHITE,
+                    italics: *italic && !*bold && !*mono,
+                    ..Default::default()
+                },
             );
+            let galley = fonts.layout_job(job);
             let h = galley.size().y.max(font_size * 1.1);
             BoxMetrics {
                 width: galley.size().x,
@@ -1221,16 +1231,40 @@ fn measure_matrix_grid(
     (col_widths, row_metrics, total_w, total_h)
 }
 
-/// Paints a `MathNode` given top-left `x` and `baseline_y`.
-pub fn paint_math(
+/// Builds `egui::Shape`s for a `MathNode` given top-left `x` and `baseline_y`
+/// without holding any `Painter` / `Context` write lock.
+pub fn build_math_shapes(
     node: &MathNode,
-    painter: &egui::Painter,
     fonts: &Fonts,
     origin_x: f32,
     baseline_y: f32,
     font_size: f32,
     color: Color32,
     display: bool,
+) -> Vec<Shape> {
+    let mut shapes = Vec::new();
+    collect_math_shapes(
+        node,
+        fonts,
+        origin_x,
+        baseline_y,
+        font_size,
+        color,
+        display,
+        &mut shapes,
+    );
+    shapes
+}
+
+fn collect_math_shapes(
+    node: &MathNode,
+    fonts: &Fonts,
+    origin_x: f32,
+    baseline_y: f32,
+    font_size: f32,
+    color: Color32,
+    display: bool,
+    shapes: &mut Vec<Shape>,
 ) -> f32 {
     match node {
         MathNode::Space(px) => *px * (font_size / 16.0),
@@ -1241,16 +1275,21 @@ pub fn paint_math(
             mono,
         } => {
             let family = pick_family(*bold, *mono);
-            let galley =
-                fonts.layout_no_wrap(text.clone(), FontId::new(font_size, family), color);
+            let mut job = LayoutJob::default();
+            job.append(
+                text,
+                0.0,
+                TextFormat {
+                    font_id: FontId::new(font_size, family),
+                    color,
+                    italics: *italic && !*bold && !*mono,
+                    ..Default::default()
+                },
+            );
+            let galley = fonts.layout_job(job);
             let w = galley.size().x;
             let y = baseline_y - galley.size().y * 0.72;
-            if *italic && !*bold && !*mono {
-                // Draw slightly muted/distinguished italic variable if system font isn't italic
-                painter.galley(pos2(origin_x, y), galley, color);
-            } else {
-                painter.galley(pos2(origin_x, y), galley, color);
-            }
+            shapes.push(Shape::galley(pos2(origin_x, y), galley, color));
             w
         }
         MathNode::Operator(op) => {
@@ -1262,13 +1301,22 @@ pub fn paint_math(
             );
             let w = galley.size().x;
             let y = baseline_y - galley.size().y * 0.72;
-            painter.galley(pos2(origin_x, y), galley, color);
+            shapes.push(Shape::galley(pos2(origin_x, y), galley, color));
             w
         }
         MathNode::Row(items) => {
             let mut x = origin_x;
             for item in items {
-                x += paint_math(item, painter, fonts, x, baseline_y, font_size, color, display);
+                x += collect_math_shapes(
+                    item,
+                    fonts,
+                    x,
+                    baseline_y,
+                    font_size,
+                    color,
+                    display,
+                    shapes,
+                );
             }
             x - origin_x
         }
@@ -1282,20 +1330,20 @@ pub fn paint_math(
 
             let num_x = origin_x + (total_w - nm.width) * 0.5;
             let num_base_y = axis_y - gap - nm.descent;
-            paint_math(num, painter, fonts, num_x, num_base_y, sub_sz, color, false);
+            collect_math_shapes(num, fonts, num_x, num_base_y, sub_sz, color, false, shapes);
 
             let bar_stroke = Stroke::new((font_size * 0.065).clamp(1.0, 2.0), color);
-            painter.line_segment(
+            shapes.push(Shape::line_segment(
                 [
                     pos2(origin_x + 2.0, axis_y),
                     pos2(origin_x + total_w - 2.0, axis_y),
                 ],
                 bar_stroke,
-            );
+            ));
 
             let den_x = origin_x + (total_w - dm.width) * 0.5;
             let den_base_y = axis_y + gap + dm.ascent;
-            paint_math(den, painter, fonts, den_x, den_base_y, sub_sz, color, false);
+            collect_math_shapes(den, fonts, den_x, den_base_y, sub_sz, color, false, shapes);
 
             total_w
         }
@@ -1313,15 +1361,15 @@ pub fn paint_math(
             let total_w = hook_w + bm.width + font_size * 0.25;
 
             if let Some(idx) = index {
-                paint_math(
+                collect_math_shapes(
                     idx,
-                    painter,
                     fonts,
                     origin_x + 1.0,
                     top_y + (bot_y - top_y) * 0.42,
                     idx_sz,
                     color,
                     false,
+                    shapes,
                 );
             }
 
@@ -1331,37 +1379,43 @@ pub fn paint_math(
             let roof_start_x = origin_x + hook_w * 0.92;
             let end_x = origin_x + total_w - 2.0;
 
-            painter.line_segment(
+            shapes.push(Shape::line_segment(
                 [pos2(origin_x + hook_w * 0.15, mid_y + 1.5), pos2(v_x, bot_y)],
                 stroke,
-            );
-            painter.line_segment([pos2(v_x, bot_y), pos2(roof_start_x, top_y)], stroke);
-            painter.line_segment([pos2(roof_start_x, top_y), pos2(end_x, top_y)], stroke);
+            ));
+            shapes.push(Shape::line_segment(
+                [pos2(v_x, bot_y), pos2(roof_start_x, top_y)],
+                stroke,
+            ));
+            shapes.push(Shape::line_segment(
+                [pos2(roof_start_x, top_y), pos2(end_x, top_y)],
+                stroke,
+            ));
 
-            paint_math(
+            collect_math_shapes(
                 body,
-                painter,
                 fonts,
                 origin_x + hook_w + 2.0,
                 baseline_y,
                 font_size,
                 color,
                 display,
+                shapes,
             );
 
             total_w
         }
         MathNode::Script { base, sup, sub } => {
             let bm = measure_math(base, fonts, font_size, display);
-            paint_math(
+            collect_math_shapes(
                 base,
-                painter,
                 fonts,
                 origin_x,
                 baseline_y,
                 font_size,
                 color,
                 display,
+                shapes,
             );
 
             let scr_sz = (font_size * 0.70).max(9.5);
@@ -1371,13 +1425,13 @@ pub fn paint_math(
             if let Some(s) = sup {
                 let sm = measure_math(s, fonts, scr_sz, false);
                 let sup_base = baseline_y - bm.ascent * 0.52 - sm.descent * 0.3;
-                let w = paint_math(s, painter, fonts, scr_x, sup_base, scr_sz, color, false);
+                let w = collect_math_shapes(s, fonts, scr_x, sup_base, scr_sz, color, false, shapes);
                 max_scr_w = max_scr_w.max(w);
             }
             if let Some(s) = sub {
                 let sm = measure_math(s, fonts, scr_sz, false);
                 let sub_base = baseline_y + font_size * 0.25 + sm.ascent * 0.35;
-                let w = paint_math(s, painter, fonts, scr_x, sub_base, scr_sz, color, false);
+                let w = collect_math_shapes(s, fonts, scr_x, sub_base, scr_sz, color, false, shapes);
                 max_scr_w = max_scr_w.max(w);
             }
 
@@ -1415,32 +1469,36 @@ pub fn paint_math(
                     + font_size * 0.3;
                 let op_x = origin_x + (total_w - op_w) * 0.5;
                 let op_y = baseline_y - op_h * 0.65;
-                painter.galley(pos2(op_x, op_y), op_galley, color);
+                shapes.push(Shape::galley(pos2(op_x, op_y), op_galley, color));
 
                 if let (Some(s), Some(sm)) = (sup, &sup_m) {
                     let sx = origin_x + (total_w - sm.width) * 0.5;
                     let sb = op_y - sm.descent - 1.5;
-                    paint_math(s, painter, fonts, sx, sb, scr_sz, color, false);
+                    collect_math_shapes(s, fonts, sx, sb, scr_sz, color, false, shapes);
                 }
                 if let (Some(s), Some(sm)) = (sub, &sub_m) {
                     let sx = origin_x + (total_w - sm.width) * 0.5;
                     let sb = op_y + op_h + sm.ascent + 1.5;
-                    paint_math(s, painter, fonts, sx, sb, scr_sz, color, false);
+                    collect_math_shapes(s, fonts, sx, sb, scr_sz, color, false, shapes);
                 }
 
                 total_w
             } else {
                 let op_y = baseline_y - op_h * 0.65;
-                painter.galley(pos2(origin_x, op_y), op_galley, color);
+                shapes.push(Shape::galley(pos2(origin_x, op_y), op_galley, color));
                 let scr_x = origin_x + op_w + 2.0;
                 let mut max_w = 0.0f32;
-                if let (Some(s), Some(sm)) = (sup, &sup_m) {
-                    let sb = baseline_y - op_h * 0.35 - sm.descent * 0.2;
-                    max_w = max_w.max(paint_math(s, painter, fonts, scr_x, sb, scr_sz, color, false));
+                if let (Some(s), Some(_)) = (sup, &sup_m) {
+                    let sb = baseline_y - op_h * 0.35;
+                    max_w = max_w.max(collect_math_shapes(
+                        s, fonts, scr_x, sb, scr_sz, color, false, shapes,
+                    ));
                 }
                 if let (Some(s), Some(sm)) = (sub, &sub_m) {
                     let sb = baseline_y + font_size * 0.22 + sm.ascent * 0.3;
-                    max_w = max_w.max(paint_math(s, painter, fonts, scr_x, sb, scr_sz, color, false));
+                    max_w = max_w.max(collect_math_shapes(
+                        s, fonts, scr_x, sb, scr_sz, color, false, shapes,
+                    ));
                 }
                 op_w + max_w + 4.0
             }
@@ -1448,15 +1506,15 @@ pub fn paint_math(
         MathNode::Accent { kind, body } => {
             let bm = measure_math(body, fonts, font_size, display);
             let pad_x = if *kind == AccentKind::Boxed { 5.0 } else { 1.0 };
-            paint_math(
+            collect_math_shapes(
                 body,
-                painter,
                 fonts,
                 origin_x + pad_x,
                 baseline_y,
                 font_size,
                 color,
                 display,
+                shapes,
             );
 
             let top_y = baseline_y - bm.ascent - 2.0;
@@ -1467,62 +1525,77 @@ pub fn paint_math(
             match kind {
                 AccentKind::Hat => {
                     let hw = (bm.width * 0.42).max(4.0);
-                    painter.line_segment(
+                    shapes.push(Shape::line_segment(
                         [pos2(cx - hw, top_y + 1.0), pos2(cx, top_y - 4.0)],
                         stroke,
-                    );
-                    painter.line_segment(
+                    ));
+                    shapes.push(Shape::line_segment(
                         [pos2(cx, top_y - 4.0), pos2(cx + hw, top_y + 1.0)],
                         stroke,
-                    );
+                    ));
                 }
                 AccentKind::Bar | AccentKind::Overline => {
-                    painter.line_segment(
+                    shapes.push(Shape::line_segment(
                         [
                             pos2(origin_x + pad_x, top_y),
                             pos2(origin_x + pad_x + bm.width, top_y),
                         ],
                         stroke,
-                    );
+                    ));
                 }
                 AccentKind::Underline => {
-                    painter.line_segment(
+                    shapes.push(Shape::line_segment(
                         [
                             pos2(origin_x + pad_x, bot_y),
                             pos2(origin_x + pad_x + bm.width, bot_y),
                         ],
                         stroke,
-                    );
+                    ));
                 }
                 AccentKind::Vec => {
                     let x0 = origin_x + pad_x;
                     let x1 = origin_x + pad_x + bm.width.max(8.0);
-                    painter.line_segment([pos2(x0, top_y), pos2(x1, top_y)], stroke);
-                    painter.line_segment([pos2(x1 - 3.5, top_y - 2.5), pos2(x1, top_y)], stroke);
-                    painter.line_segment([pos2(x1 - 3.5, top_y + 2.5), pos2(x1, top_y)], stroke);
+                    shapes.push(Shape::line_segment([pos2(x0, top_y), pos2(x1, top_y)], stroke));
+                    shapes.push(Shape::line_segment(
+                        [pos2(x1 - 3.5, top_y - 2.5), pos2(x1, top_y)],
+                        stroke,
+                    ));
+                    shapes.push(Shape::line_segment(
+                        [pos2(x1 - 3.5, top_y + 2.5), pos2(x1, top_y)],
+                        stroke,
+                    ));
                 }
                 AccentKind::Tilde => {
-                    painter.text(
-                        pos2(cx, top_y),
-                        Align2::CENTER_BOTTOM,
-                        "~",
+                    let tg = fonts.layout_no_wrap(
+                        "~".to_string(),
                         FontId::new(font_size * 0.85, FontFamily::Proportional),
                         color,
                     );
+                    let tx = cx - tg.size().x * 0.5;
+                    let ty = top_y - tg.size().y * 0.7;
+                    shapes.push(Shape::galley(pos2(tx, ty), tg, color));
                 }
                 AccentKind::Dot => {
-                    painter.circle_filled(pos2(cx, top_y - 1.5), 1.6, color);
+                    shapes.push(Shape::circle_filled(pos2(cx, top_y - 1.5), 1.6, color));
                 }
                 AccentKind::Ddot => {
-                    painter.circle_filled(pos2(cx - 2.6, top_y - 1.5), 1.5, color);
-                    painter.circle_filled(pos2(cx + 2.6, top_y - 1.5), 1.5, color);
+                    shapes.push(Shape::circle_filled(
+                        pos2(cx - 2.6, top_y - 1.5),
+                        1.5,
+                        color,
+                    ));
+                    shapes.push(Shape::circle_filled(
+                        pos2(cx + 2.6, top_y - 1.5),
+                        1.5,
+                        color,
+                    ));
                 }
                 AccentKind::Boxed => {
                     let rect = Rect::from_min_max(
                         pos2(origin_x + 1.0, top_y - 2.0),
                         pos2(origin_x + pad_x * 2.0 + bm.width - 1.0, bot_y + 2.0),
                     );
-                    painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Middle);
+                    shapes.push(Shape::rect_stroke(rect, 2.0, stroke, StrokeKind::Middle));
                 }
             }
 
@@ -1544,21 +1617,22 @@ pub fn paint_math(
             };
 
             if !left.is_empty() {
-                paint_delimiter(painter, left, origin_x, top_y, bot_y, dw_l, color);
+                push_delimiter_shapes(shapes, fonts, left, origin_x, top_y, bot_y, dw_l, color);
             }
-            paint_math(
+            collect_math_shapes(
                 body,
-                painter,
                 fonts,
                 origin_x + dw_l,
                 baseline_y,
                 font_size,
                 color,
                 display,
+                shapes,
             );
             if !right.is_empty() {
-                paint_delimiter(
-                    painter,
+                push_delimiter_shapes(
+                    shapes,
+                    fonts,
                     right,
                     origin_x + dw_l + bm.width,
                     top_y,
@@ -1589,7 +1663,16 @@ pub fn paint_math(
             let bot_y = axis_y + total_h * 0.5;
 
             if !left.is_empty() {
-                paint_delimiter(painter, left, origin_x, top_y - 2.0, bot_y + 2.0, dw_l, color);
+                push_delimiter_shapes(
+                    shapes,
+                    fonts,
+                    left,
+                    origin_x,
+                    top_y - 2.0,
+                    bot_y + 2.0,
+                    dw_l,
+                    color,
+                );
             }
 
             let col_gap = font_size * 0.75;
@@ -1602,15 +1685,15 @@ pub fn paint_math(
                 for (c_idx, cell) in row.iter().enumerate() {
                     let cell_m = measure_math(cell, fonts, font_size * 0.92, false);
                     let cell_x = cur_x + (col_widths[c_idx] - cell_m.width) * 0.5;
-                    paint_math(
+                    collect_math_shapes(
                         cell,
-                        painter,
                         fonts,
                         cell_x,
                         row_base_y,
                         font_size * 0.92,
                         color,
                         false,
+                        shapes,
                     );
                     cur_x += col_widths[c_idx] + col_gap;
                 }
@@ -1618,8 +1701,9 @@ pub fn paint_math(
             }
 
             if !right.is_empty() {
-                paint_delimiter(
-                    painter,
+                push_delimiter_shapes(
+                    shapes,
+                    fonts,
                     right,
                     origin_x + dw_l + total_w,
                     top_y - 2.0,
@@ -1634,8 +1718,9 @@ pub fn paint_math(
     }
 }
 
-fn paint_delimiter(
-    painter: &egui::Painter,
+fn push_delimiter_shapes(
+    shapes: &mut Vec<Shape>,
+    fonts: &Fonts,
     delim: &str,
     x: f32,
     top_y: f32,
@@ -1652,16 +1737,16 @@ fn paint_delimiter(
         "[" => {
             let rx = x + w - pad;
             let lx = x + pad;
-            painter.line_segment([pos2(rx, top_y), pos2(lx, top_y)], stroke);
-            painter.line_segment([pos2(lx, top_y), pos2(lx, bot_y)], stroke);
-            painter.line_segment([pos2(lx, bot_y), pos2(rx, bot_y)], stroke);
+            shapes.push(Shape::line_segment([pos2(rx, top_y), pos2(lx, top_y)], stroke));
+            shapes.push(Shape::line_segment([pos2(lx, top_y), pos2(lx, bot_y)], stroke));
+            shapes.push(Shape::line_segment([pos2(lx, bot_y), pos2(rx, bot_y)], stroke));
         }
         "]" => {
             let rx = x + w - pad;
             let lx = x + pad;
-            painter.line_segment([pos2(lx, top_y), pos2(rx, top_y)], stroke);
-            painter.line_segment([pos2(rx, top_y), pos2(rx, bot_y)], stroke);
-            painter.line_segment([pos2(rx, bot_y), pos2(lx, bot_y)], stroke);
+            shapes.push(Shape::line_segment([pos2(lx, top_y), pos2(rx, top_y)], stroke));
+            shapes.push(Shape::line_segment([pos2(rx, top_y), pos2(rx, bot_y)], stroke));
+            shapes.push(Shape::line_segment([pos2(rx, bot_y), pos2(lx, bot_y)], stroke));
         }
         "(" => {
             let pts = quadratic_arc(
@@ -1670,7 +1755,7 @@ fn paint_delimiter(
                 pos2(x + w - pad, bot_y),
                 12,
             );
-            painter.add(egui::Shape::line(pts, stroke));
+            shapes.push(Shape::line(pts, stroke));
         }
         ")" => {
             let pts = quadratic_arc(
@@ -1679,7 +1764,7 @@ fn paint_delimiter(
                 pos2(x + pad, bot_y),
                 12,
             );
-            painter.add(egui::Shape::line(pts, stroke));
+            shapes.push(Shape::line(pts, stroke));
         }
         "{" => {
             let cx = x + w * 0.55;
@@ -1694,7 +1779,7 @@ fn paint_delimiter(
                 pos2(cx, bot_y - h * 0.08),
                 pos2(rx, bot_y),
             ];
-            painter.add(egui::Shape::line(pts, stroke));
+            shapes.push(Shape::line(pts, stroke));
         }
         "}" => {
             let cx = x + w * 0.45;
@@ -1709,25 +1794,32 @@ fn paint_delimiter(
                 pos2(cx, bot_y - h * 0.08),
                 pos2(lx, bot_y),
             ];
-            painter.add(egui::Shape::line(pts, stroke));
+            shapes.push(Shape::line(pts, stroke));
         }
         "|" => {
             let cx = x + w * 0.5;
-            painter.line_segment([pos2(cx, top_y), pos2(cx, bot_y)], stroke);
+            shapes.push(Shape::line_segment([pos2(cx, top_y), pos2(cx, bot_y)], stroke));
         }
         "‖" => {
             let cx = x + w * 0.5;
-            painter.line_segment([pos2(cx - 1.8, top_y), pos2(cx - 1.8, bot_y)], stroke);
-            painter.line_segment([pos2(cx + 1.8, top_y), pos2(cx + 1.8, bot_y)], stroke);
+            shapes.push(Shape::line_segment(
+                [pos2(cx - 1.8, top_y), pos2(cx - 1.8, bot_y)],
+                stroke,
+            ));
+            shapes.push(Shape::line_segment(
+                [pos2(cx + 1.8, top_y), pos2(cx + 1.8, bot_y)],
+                stroke,
+            ));
         }
         _ => {
-            painter.text(
-                pos2(x + w * 0.5, mid_y),
-                Align2::CENTER_CENTER,
-                delim,
+            let dg = fonts.layout_no_wrap(
+                delim.to_string(),
                 FontId::new(h.min(26.0), FontFamily::Proportional),
                 color,
             );
+            let dx = x + (w - dg.size().x) * 0.5;
+            let dy = mid_y - dg.size().y * 0.5;
+            shapes.push(Shape::galley(pos2(dx, dy), dg, color));
         }
     }
 }
