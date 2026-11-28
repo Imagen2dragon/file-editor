@@ -518,8 +518,10 @@ fn render_window_ui(core: &Arc<Mutex<AppCore>>, win_id: u64, ctx: &egui::Context
                 }
             });
 
-        // 8. Unsaved-changes modal
+        // 8. Unsaved-changes modal, Shortcuts modal, and Drag-and-Drop overlay
         render_pending_modal(ctx, win, next_id, total_windows, &mut deferred_cmds);
+        render_shortcuts_modal(ctx, win, &palette);
+        render_drop_overlay(ctx, &palette);
     }
 
     // Apply render actions (link clicks, code copy, task toggle, local .md links)
@@ -829,6 +831,7 @@ fn handle_window_shortcuts(
     let save_as_sc = KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::S);
     let export_sc = KeyboardShortcut::new(Modifiers::CTRL, Key::E);
     let new_tab_sc = KeyboardShortcut::new(Modifiers::CTRL, Key::T);
+    let reopen_tab_sc = KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::T);
     let new_file_sc = KeyboardShortcut::new(Modifiers::CTRL, Key::N);
     let new_win_sc = KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::N);
     let close_tab_sc = KeyboardShortcut::new(Modifiers::CTRL, Key::W);
@@ -838,6 +841,8 @@ fn handle_window_shortcuts(
 
     if ctx.input_mut(|i| i.consume_shortcut(&new_win_sc)) {
         deferred_cmds.push(DeferredUiCommand::OpenNewWindow);
+    } else if ctx.input_mut(|i| i.consume_shortcut(&reopen_tab_sc)) {
+        reopen_last_closed_tab(win);
     } else if ctx.input_mut(|i| i.consume_shortcut(&open_folder_sc)) {
         deferred_cmds.push(DeferredUiCommand::OpenFolderDialog);
     } else if ctx.input_mut(|i| i.consume_shortcut(&save_as_sc)) {
@@ -878,9 +883,17 @@ fn handle_window_shortcuts(
     }
 
     ctx.input_mut(|i| {
-        if i.consume_key(Modifiers::NONE, Key::Escape) && win.show_find {
-            win.show_find = false;
-            win.search_query.clear();
+        if i.consume_key(Modifiers::NONE, Key::F1) {
+            win.show_help = !win.show_help;
+        }
+        if i.consume_key(Modifiers::NONE, Key::Escape) {
+            if win.show_help {
+                win.show_help = false;
+            } else if win.show_find {
+                win.show_find = false;
+                win.show_replace = false;
+                win.search_query.clear();
+            }
         }
         if i.consume_key(Modifiers::CTRL, Key::Num1) {
             win.view_mode = ViewMode::Reader;
@@ -923,6 +936,19 @@ fn request_close_tab(
     }
 }
 
+fn reopen_last_closed_tab(win: &mut WindowState) -> bool {
+    if let Some(tab) = win.closed_tabs.pop() {
+        let name = tab.title();
+        win.tabs.push(tab);
+        win.active_tab = win.tabs.len() - 1;
+        win.set_toast(format!("Reopened {name}"));
+        true
+    } else {
+        win.set_toast("No closed tabs to reopen");
+        false
+    }
+}
+
 fn perform_pending_action(
     win: &mut WindowState,
     action: PendingAction,
@@ -938,11 +964,19 @@ fn perform_pending_action(
                     } else {
                         let id = *next_id;
                         *next_id += 1;
-                        win.tabs[0] = DocumentTab::new_empty(id);
+                        let old = std::mem::replace(&mut win.tabs[0], DocumentTab::new_empty(id));
+                        win.closed_tabs.push(old);
+                        if win.closed_tabs.len() > 20 {
+                            win.closed_tabs.remove(0);
+                        }
                         win.active_tab = 0;
                     }
                 } else {
-                    win.tabs.remove(idx);
+                    let removed = win.tabs.remove(idx);
+                    win.closed_tabs.push(removed);
+                    if win.closed_tabs.len() > 20 {
+                        win.closed_tabs.remove(0);
+                    }
                     if win.active_tab >= win.tabs.len() {
                         win.active_tab = win.tabs.len() - 1;
                     }
@@ -1339,6 +1373,14 @@ fn render_toolbar(
                     });
 
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .selectable_label(win.show_help, "?")
+                        .on_hover_text("Keyboard shortcuts & help (F1)")
+                        .clicked()
+                    {
+                        win.show_help = !win.show_help;
+                    }
+
                     let theme_label = match *theme_mode {
                         ThemeMode::Light => "🌙 Dark",
                         ThemeMode::Dark => "☀ Light",
@@ -2034,6 +2076,87 @@ fn render_pending_modal(
         });
 }
 
+fn render_shortcuts_modal(ctx: &egui::Context, win: &mut WindowState, palette: &GitHubPalette) {
+    if !win.show_help {
+        return;
+    }
+    let mut open = win.show_help;
+    egui::Window::new("GHMD Keyboard Shortcuts")
+        .id(Id::new(("shortcuts_modal", win.id)))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Grid::new(("shortcuts_grid", win.id))
+                .num_columns(2)
+                .spacing([20.0, 6.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    for (keys, desc) in [
+                        ("Ctrl + O", "Open one or multiple .md files"),
+                        ("Ctrl + Shift + O", "Open a folder / repository"),
+                        ("Ctrl + T / Ctrl + W", "New tab / Close tab"),
+                        ("Ctrl + Shift + T", "Reopen last closed tab"),
+                        ("Ctrl + Shift + N", "Open a new browser window"),
+                        ("Ctrl + Tab", "Cycle between open tabs"),
+                        ("Ctrl + S / Ctrl + Shift + S", "Save / Save As"),
+                        ("Ctrl + E", "Export GitHub-styled HTML"),
+                        ("Ctrl + F / Ctrl + H", "Find / Find & Replace"),
+                        ("Ctrl + 1 / 2 / 3", "Reader / Split / Write mode"),
+                        ("Ctrl + = / - / 0", "Zoom in / out / reset"),
+                        ("F1", "Toggle this shortcuts dialog"),
+                    ] {
+                        ui.label(
+                            RichText::new(keys)
+                                .monospace()
+                                .color(palette.accent_fg),
+                        );
+                        ui.label(RichText::new(desc).color(palette.fg_default));
+                        ui.end_row();
+                    }
+                });
+        });
+    win.show_help = open;
+}
+
+fn render_drop_overlay(ctx: &egui::Context, palette: &GitHubPalette) {
+    let hovering_count = ctx.input(|i| i.raw.hovered_files.len());
+    if hovering_count == 0 {
+        return;
+    }
+    let rect = ctx.screen_rect();
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        Id::new("ghmd_drop_overlay"),
+    ));
+    painter.rect_filled(
+        rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(13, 17, 23, 140),
+    );
+    let box_rect = egui::Rect::from_center_size(rect.center(), Vec2::new(360.0, 92.0));
+    painter.rect_filled(box_rect, CornerRadius::same(10), palette.bg_canvas);
+    painter.rect_stroke(
+        box_rect,
+        CornerRadius::same(10),
+        Stroke::new(2.0, palette.accent_fg),
+        egui::StrokeKind::Outside,
+    );
+    let msg = if hovering_count == 1 {
+        "Drop .md file or folder to open in GHMD".to_string()
+    } else {
+        format!("Drop {hovering_count} items to open as tabs in GHMD")
+    };
+    painter.text(
+        box_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        msg,
+        FontId::new(15.0, FontFamily::Name("Bold".into())),
+        palette.fg_default,
+    );
+}
+
 fn apply_render_actions(
     core: &Arc<Mutex<AppCore>>,
     win_id: u64,
@@ -2356,5 +2479,26 @@ mod tests {
             central_min_x <= 246.0,
             "sidebar overflowed past default_width 245.0: central_min_x={central_min_x}"
         );
+    }
+
+    #[test]
+    fn reopen_closed_tab_restores_tab() {
+        let mut t1 = DocumentTab::new_empty(1);
+        t1.source = "# First\n".to_string();
+        t1.saved_source = t1.source.clone();
+        let mut t2 = DocumentTab::new_empty(2);
+        t2.source = "# Second\n".to_string();
+        t2.saved_source = t2.source.clone();
+
+        let mut win = WindowState::new(1, true, vec![t1, t2], ViewMode::Reader);
+        let mut next_id = 10u64;
+        request_close_tab(&mut win, 1, &mut next_id, 1);
+        assert_eq!(win.tabs.len(), 1);
+        assert_eq!(win.closed_tabs.len(), 1);
+
+        assert!(reopen_last_closed_tab(&mut win));
+        assert_eq!(win.tabs.len(), 2);
+        assert_eq!(win.active_tab, 1);
+        assert_eq!(win.active().source, "# Second\n");
     }
 }

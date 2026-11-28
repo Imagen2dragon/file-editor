@@ -31,9 +31,10 @@
   - **Write** (`Ctrl+3`): Focused Markdown editor with quick snippet toolbar
 - **GitHub Light & Dark Themes**: Toggle anytime from the toolbar
 - **Browser-Style Tabs & Multiple Windows**:
-  - Open multiple `.md` files in tabs (`Ctrl+T` new tab, `Ctrl+W` or middle-click to close, `Ctrl+Tab` to cycle tabs)
+  - Open multiple `.md` files in tabs (`Ctrl+T` new tab, `Ctrl+W` or middle-click to close, `Ctrl+Shift+T` to reopen closed tab, `Ctrl+Tab` to cycle tabs)
   - Right-click any tab to **Move to New Window**, **Duplicate Tab**, or **Close Other Tabs**
   - Open multiple independent windows via **New Window** (`Ctrl+Shift+N`) or **Open in New Window...**
+  - Visual drag-and-drop overlay when dropping files or folders and `F1` / `?` keyboard shortcuts dialog
 - **Multi-File Opening**:
   - Pick multiple `.md` files at once via **Open Files...** (`Ctrl+O`)
   - Drag & drop multiple `.md` files onto any window or onto the Desktop shortcut
