@@ -493,6 +493,7 @@ fn render_window_ui(core: &Arc<Mutex<AppCore>>, win_id: u64, ctx: &egui::Context
                         .stroke(Stroke::new(1.0, palette.border_default)),
                 )
                 .show(ctx, |ui| {
+                    ui.set_max_width(ui.available_width());
                     render_editor_pane(ui, win, &palette, &mut deferred_cmds);
                 });
         }
@@ -1500,10 +1501,11 @@ fn render_sidebar_panel(
         .frame(
             Frame::new()
                 .fill(palette.bg_subtle)
-                .stroke(Stroke::new(1.0, palette.border_muted))
                 .inner_margin(Margin::symmetric(12, 10)),
         )
         .show(ctx, |ui| {
+            ui.set_max_width(ui.available_width());
+
             ui.horizontal(|ui| {
                 if ui
                     .selectable_label(win.sidebar_tab == SidebarTab::Outline, "📑 Outline")
@@ -1526,7 +1528,9 @@ fn render_sidebar_panel(
                 SidebarTab::Outline => {
                     ScrollArea::vertical()
                         .id_salt(("toc_scroll", win.id))
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.set_max_width(ui.available_width());
                             let toc = &win.active().parsed.toc;
                             if toc.is_empty() {
                                 ui.label(
@@ -1540,26 +1544,34 @@ fn render_sidebar_panel(
                             let mut jump_to: Option<String> = None;
                             for entry in toc {
                                 let indent = ((entry.level.saturating_sub(1)) as f32) * 12.0;
+                                let text_w = (ui.available_width() - indent - 4.0).max(40.0);
                                 ui.horizontal(|ui| {
                                     ui.add_space(indent);
-                                    let resp = ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&entry.title)
-                                                .size(13.0)
-                                                .color(if entry.level == 1 {
-                                                    palette.fg_default
-                                                } else {
-                                                    palette.fg_muted
-                                                }),
-                                        )
-                                        .sense(Sense::click()),
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(text_w, 0.0),
+                                        egui::Layout::top_down(Align::Min),
+                                        |ui| {
+                                            let resp = ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&entry.title)
+                                                        .size(13.0)
+                                                        .color(if entry.level == 1 {
+                                                            palette.fg_default
+                                                        } else {
+                                                            palette.fg_muted
+                                                        }),
+                                                )
+                                                .wrap()
+                                                .sense(Sense::click()),
+                                            );
+                                            if resp.hovered() {
+                                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            }
+                                            if resp.clicked() {
+                                                jump_to = Some(entry.anchor.clone());
+                                            }
+                                        },
                                     );
-                                    if resp.hovered() {
-                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if resp.clicked() {
-                                        jump_to = Some(entry.anchor.clone());
-                                    }
                                 });
                                 ui.add_space(3.0);
                             }
@@ -1575,12 +1587,18 @@ fn render_sidebar_panel(
                             .map(|n| n.to_string_lossy().to_string())
                             .unwrap_or_else(|| root.to_string_lossy().to_string());
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(&folder_name)
-                                    .family(FontFamily::Name("Bold".into()))
-                                    .size(13.0)
-                                    .color(palette.fg_default),
-                            );
+                            let label_w = (ui.available_width() - 32.0).max(60.0);
+                            ui.allocate_ui(Vec2::new(label_w, 0.0), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&folder_name)
+                                            .family(FontFamily::Name("Bold".into()))
+                                            .size(13.0)
+                                            .color(palette.fg_default),
+                                    )
+                                    .truncate(),
+                                );
+                            });
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if ui.button("↻").on_hover_text("Refresh file tree").clicked() {
                                     win.set_workspace(root.clone());
@@ -1595,7 +1613,10 @@ fn render_sidebar_panel(
 
                         ScrollArea::vertical()
                             .id_salt(("files_scroll", win.id))
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                ui.set_max_width(ui.available_width());
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                                 if tree.is_empty() {
                                     ui.label(
                                         RichText::new("No Markdown files found in this folder")
@@ -1689,16 +1710,18 @@ fn render_folder_nodes(
                     .and_then(|a| fs::canonicalize(a).ok())
                     .zip(fs::canonicalize(path).ok())
                     .is_some_and(|(a, b)| a == b);
-                let resp = ui.selectable_label(
-                    is_active,
-                    RichText::new(format!("📄 {name}"))
-                        .size(12.5)
-                        .color(if is_active {
-                            palette.accent_fg
-                        } else {
-                            palette.fg_default
-                        }),
-                );
+                let resp = ui
+                    .selectable_label(
+                        is_active,
+                        RichText::new(format!("📄 {name}"))
+                            .size(12.5)
+                            .color(if is_active {
+                                palette.accent_fg
+                            } else {
+                                palette.fg_default
+                            }),
+                    )
+                    .on_hover_text(path.to_string_lossy());
                 if resp.clicked() {
                     *clicked_file = Some(path.clone());
                 }
@@ -2294,5 +2317,44 @@ mod tests {
         assert!(!core.windows[0].workspace_tree.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sidebar_long_heading_does_not_overflow_panel_width() {
+        let ctx = egui::Context::default();
+        configure_fonts(&ctx);
+        let palette = GitHubPalette::light();
+        palette.apply_to_ctx(&ctx);
+
+        let mut tab = DocumentTab::new_empty(1);
+        tab.source = format!(
+            "# {}\n\n## {}\n\nBody\n",
+            "SuperLongTransformerArchitectureHeadingWithoutBreaks".repeat(3),
+            "Another Very Long Heading With Many Words About Transformers And Attention Mechanisms"
+        );
+        tab.reparse();
+
+        let mut win = WindowState::new(1, true, vec![tab], ViewMode::Reader);
+        let mut next_id = 10u64;
+        let mut recent = Vec::new();
+        let mut cmds = Vec::new();
+        let mut central_min_x = 0.0f32;
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            render_sidebar_panel(
+                ctx,
+                &mut win,
+                &mut next_id,
+                &mut recent,
+                &palette,
+                &mut cmds,
+            );
+            central_min_x = ctx.available_rect().min.x;
+        });
+
+        assert!(
+            central_min_x <= 246.0,
+            "sidebar overflowed past default_width 245.0: central_min_x={central_min_x}"
+        );
     }
 }

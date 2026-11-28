@@ -67,7 +67,7 @@ impl GitHubPalette {
             fg_default: Color32::from_rgb(31, 35, 40),         // #1f2328
             fg_muted: Color32::from_rgb(99, 108, 118),         // #636c76
             accent_fg: Color32::from_rgb(9, 105, 218),         // #0969da
-            accent_subtle: Color32::from_rgba_premultiplied(9, 105, 218, 24),
+            accent_subtle: Color32::from_rgba_unmultiplied(9, 105, 218, 24),
             inline_code_bg: Color32::from_rgba_unmultiplied(175, 184, 193, 56),
             code_block_bg: Color32::from_rgb(246, 248, 250),   // #f6f8fa
             blockquote_border: Color32::from_rgb(208, 215, 222),
@@ -96,7 +96,7 @@ impl GitHubPalette {
             fg_default: Color32::from_rgb(230, 237, 243),      // #e6edf3
             fg_muted: Color32::from_rgb(139, 148, 158),        // #8b949e
             accent_fg: Color32::from_rgb(68, 147, 248),        // #4493f8
-            accent_subtle: Color32::from_rgba_premultiplied(56, 139, 253, 35),
+            accent_subtle: Color32::from_rgba_unmultiplied(56, 139, 253, 35),
             inline_code_bg: Color32::from_rgba_unmultiplied(110, 118, 129, 90),
             code_block_bg: Color32::from_rgb(22, 27, 34),      // #161b22
             blockquote_border: Color32::from_rgb(61, 68, 77),  // #3d444d
